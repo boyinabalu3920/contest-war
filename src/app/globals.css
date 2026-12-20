@@ -1,0 +1,153 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 214 33% 98%;
+    --foreground: 217 65% 12%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 217 65% 12%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 217 65% 12%;
+
+    --primary: 216 65% 17%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 214 32% 93%;
+    --secondary-foreground: 216 65% 17%;
+
+    --muted: 214 32% 94%;
+    --muted-foreground: 215 18% 42%;
+
+    --accent: 214 40% 93%;
+    --accent-foreground: 216 65% 17%;
+
+    --destructive: 0 72% 45%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 214 26% 87%;
+    --input: 214 26% 84%;
+    --ring: 216 60% 34%;
+
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    --background: 218 55% 7%;
+    --foreground: 214 32% 95%;
+
+    --card: 217 48% 10%;
+    --card-foreground: 214 32% 95%;
+
+    --popover: 217 48% 10%;
+    --popover-foreground: 214 32% 95%;
+
+    --primary: 213 70% 60%;
+    --primary-foreground: 218 55% 7%;
+
+    --secondary: 217 38% 16%;
+    --secondary-foreground: 214 32% 95%;
+
+    --muted: 217 38% 15%;
+    --muted-foreground: 215 20% 65%;
+
+    --accent: 217 38% 18%;
+    --accent-foreground: 214 32% 95%;
+
+    --destructive: 0 62% 52%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 217 32% 20%;
+    --input: 217 32% 22%;
+    --ring: 213 70% 58%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    overflow-x: hidden;
+  }
+  ::selection {
+    @apply bg-navy-200 text-navy-950 dark:bg-navy-700 dark:text-white;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.5);
+}
+
+/* Print-friendly styles for Results & Case Reports */
+/* Responsive helper for wide data tables on small screens */
+@media (max-width: 640px) {
+  .max-w-xs {
+    max-width: 13rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0a1931 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-full {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  .print-card {
+    break-inside: avoid;
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+  }
+}
