@@ -1,0 +1,289 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  REVIEWER
+  VIEWER
+}
+
+enum DocType {
+  final_policy
+  draft_policy
+  official_record
+  official_correction
+  unofficial_message
+  other
+}
+
+enum AuthorityLevel {
+  high
+  medium
+  low
+}
+
+enum DocStatus {
+  active
+  superseded
+}
+
+enum AnalysisStatus {
+  pending
+  completed
+  failed
+  invalid
+}
+
+enum ActivityType {
+  case_created
+  case_updated
+  case_deleted
+  case_duplicated
+  document_updated
+  document_deleted
+  document_uploaded
+  analysis_completed
+  analysis_failed
+  analysis_invalid
+  demo_loaded
+  demo_cleared
+  data_imported
+  data_exported
+  settings_updated
+  app_reset
+  migration_completed
+}
+
+enum TestStatusEnum {
+  NOT_RUN
+  RUNNING
+  PASS
+  FAIL
+  ERROR
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         Role     @default(REVIEWER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  cases            Case[]
+  documents        Document[]
+  documentVersions DocumentVersion[]
+  runs             AnalysisRun[]
+  activities       ActivityLog[]
+  settings         UserSettings?
+  drafts           CaseDraft[]
+  testResults      TestResult[]
+  verificationRules VerificationRule[]
+  importBatches    ImportBatch[]
+
+  @@map("users")
+}
+
+model Case {
+  id           String   @id @default(uuid()) @db.Uuid
+  caseId       String
+  studentName  String
+  companyName  String
+  driveName    String
+  question     String
+  isDemo       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  userId       String   @db.Uuid
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  documents  Document[]
+  runs       AnalysisRun[]
+  activities ActivityLog[]
+
+  @@unique([userId, caseId])
+  @@index([userId, createdAt])
+  @@index([userId, companyName])
+  @@map("cases")
+}
+
+model Document {
+  id                 String        @id @default(uuid()) @db.Uuid
+  docId              String
+  title              String
+  type               DocType
+  content            String
+  authorityLevel     AuthorityLevel @default(medium)
+  status             DocStatus     @default(active)
+  correctsDocumentId String?
+  relatedDocumentId  String?
+  filePath           String?
+  originalName       String?
+  mimeType           String?
+  sizeBytes          Int?
+  version            Int           @default(1)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  userId             String        @db.Uuid
+  caseRecordId       String        @db.Uuid
+  user               User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  caseRecord         Case          @relation(fields: [caseRecordId], references: [id], onDelete: Cascade)
+  versions           DocumentVersion[]
+
+  @@unique([caseRecordId, docId])
+  @@index([userId, type])
+  @@index([caseRecordId, status])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id         String   @id @default(uuid()) @db.Uuid
+  version    Int
+  title      String
+  content    String
+  type       DocType
+  snapshot   Json
+  createdAt  DateTime @default(now())
+  userId     String   @db.Uuid
+  documentId String   @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, version])
+  @@index([userId, createdAt])
+  @@map("document_versions")
+}
+
+model AnalysisRun {
+  id            String         @id @default(uuid()) @db.Uuid
+  runId         String
+  caseId        String
+  caseRecordId  String?        @db.Uuid
+  status        AnalysisStatus @default(pending)
+  caseSnapshot  Json?
+  request       Json
+  response      Json?
+  rawResponse   Json?
+  rawText       String?
+  validation    Json?
+  error         Json?
+  startedAt     DateTime       @default(now())
+  finishedAt    DateTime?
+  durationMs    Int?
+  retryCount    Int            @default(0)
+  userId        String         @db.Uuid
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  caseRecord    Case?          @relation(fields: [caseRecordId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, runId])
+  @@index([userId, startedAt])
+  @@index([caseRecordId, startedAt])
+  @@map("analysis_runs")
+}
+
+model ActivityLog {
+  id         String       @id @default(uuid()) @db.Uuid
+  eventId    String
+  type       ActivityType
+  title      String
+  description String
+  href       String?
+  read       Boolean      @default(false)
+  timestamp  DateTime     @default(now())
+  userId     String       @db.Uuid
+  caseRecordId String?    @db.Uuid
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  caseRecord Case?        @relation(fields: [caseRecordId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, eventId])
+  @@index([userId, timestamp])
+  @@map("activity_logs")
+}
+
+model UserSettings {
+  id          String   @id @default(uuid()) @db.Uuid
+  profile     Json
+  preferences Json
+  integration Json?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+  userId      String   @unique @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_settings")
+}
+
+model CaseDraft {
+  id        String   @id @default(uuid()) @db.Uuid
+  draftKey  String   @default("default")
+  step      Int      @default(1)
+  caseId    String   @default("")
+  payload   Json
+  savedAt   DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, draftKey])
+  @@index([userId, updatedAt])
+  @@map("case_drafts")
+}
+
+model TestResult {
+  id          String          @id @default(uuid()) @db.Uuid
+  testId      String
+  status      TestStatusEnum  @default(NOT_RUN)
+  result      Json
+  executedAt  DateTime?
+  updatedAt   DateTime        @updatedAt
+  createdAt   DateTime        @default(now())
+  userId      String          @db.Uuid
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, testId])
+  @@index([userId, status])
+  @@map("test_results")
+}
+
+model VerificationRule {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String
+  title       String
+  body        String
+  badge       String?
+  category    String?
+  version     Int      @default(1)
+  active      Boolean  @default(true)
+  payload     Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, code])
+  @@index([userId, active])
+  @@map("verification_rules")
+}
+
+model ImportBatch {
+  id          String   @id @default(uuid()) @db.Uuid
+  source      String
+  status      String   @default("pending")
+  summary     Json?
+  error       String?
+  createdAt   DateTime @default(now())
+  finishedAt  DateTime?
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("import_batches")
+}

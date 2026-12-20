@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: context-war-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: contextwar
+      POSTGRES_PASSWORD: contextwar
+      POSTGRES_DB: contextwar
+    ports:
+      - "5432:5432"
+    volumes:
+      - contextwar_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U contextwar -d contextwar"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  contextwar_pgdata:
