@@ -1,153 +1,229 @@
-import { Prisma } from "@prisma/client";
-import { prisma } from "../config/prisma";
-import { NotFoundError, ValidationError } from "../utils/errors";
-import { callN8nWorkflow, type N8nPayload, type N8nResult } from "../integrations/n8n";
-import { analysisResponseSchema } from "../validators/schemas";
-import { runToDto } from "./mappers";
-import { activityService } from "./activityService";
+import type {
+  AnalysisError,
+  AnalysisRequest,
+  AnalysisResponse,
+  ValidationResult,
+} from "@/types";
+import { validateAnalysisResponse } from "./validateResponse";
 
-function json(value: unknown): Prisma.InputJsonValue {
-  return JSON.parse(JSON.stringify(value ?? null)) as Prisma.InputJsonValue;
+// Kept strictly shorter than the server proxy upstream timeout (28s)
+// so the frontend can surface timeout errors reliably.
+const CLIENT_TIMEOUT_MS = 25_000;
+
+export type AnalysisServiceSuccess = {
+  ok: true;
+  status: number;
+  data: AnalysisResponse;
+  rawData: unknown;
+  rawText: string;
+  validation: ValidationResult;
+  duration_ms: number;
+};
+
+export type AnalysisServiceInvalid = {
+  ok: false;
+  error: AnalysisError;
+  status?: number;
+  rawData?: unknown;
+  rawText?: string;
+  validation?: ValidationResult;
+  duration_ms: number;
+};
+
+export type AnalysisServiceResult =
+  | AnalysisServiceSuccess
+  | AnalysisServiceInvalid;
+
+export interface AnalyzeOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
-export interface AnalysisInput extends N8nPayload {}
+function getEndpointUrl(): string {
+  const base = (process.env.NEXT_PUBLIC_API_BASE ?? "").trim().replace(/\/+$/, "");
+  return `${base}/api/context-war`;
+}
 
-export const analysisService = {
-  async run(userId: string, input: AnalysisInput, retryOf?: string) {
-    const caseRecord = await prisma.case.findFirst({
-      where: { userId, caseId: { equals: input.case_id, mode: "insensitive" } },
-    });
-    if (!caseRecord) throw new NotFoundError(`Case "${input.case_id}" was not found`);
+export async function analyzeEligibility(
+  request: AnalysisRequest,
+  options: AnalyzeOptions = {}
+): Promise<AnalysisServiceResult> {
+  const startedAt = performance.now();
+  const timeoutMs = options.timeoutMs ?? CLIENT_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  let userAborted = false;
 
-    const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    const startedAt = new Date();
-    const started = performance.now();
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
-    let status: "completed" | "failed" | "invalid" = "failed";
-    let response: unknown = null;
-    let rawResponse: unknown = null;
-    let rawText: string | null = null;
-    let validation: { valid: boolean; errors: string[] } | null = null;
-    let error: { type?: string; status?: number; message?: string; rawText?: string } | null = null;
-    let result: N8nResult | null = null;
+  const onExternalAbort = () => {
+    userAborted = true;
+    controller.abort();
+  };
 
-    try {
-      result = await callN8nWorkflow(input);
-      rawText = result.rawText;
-      if (result.ok && result.data !== undefined) {
-        rawResponse = result.data;
-        const parsed = analysisResponseSchema.safeParse(result.data);
-        validation = {
-          valid: parsed.success,
-          errors: parsed.success ? [] : parsed.error.issues.map((i) => i.message),
-        };
-        if (parsed.success) {
-          response = parsed.data;
-          status = "completed";
-        } else {
-          status = "invalid";
-          error = {
-            type: "invalid_response",
-            message: `Response failed schema validation: ${validation.errors[0] ?? "Invalid format"}`,
-            rawText,
-          };
-        }
-      } else {
-        error = {
-          type: result.status === 503 ? "network" : "http",
-          status: result.status,
-          message: result.error ?? "n8n workflow failed",
-          rawText,
-        };
-      }
-    } catch (err) {
-      error = {
-        type: err instanceof Error && err.name === "AbortError" ? "timeout" : "network",
-        message: err instanceof Error ? err.message : "Analysis request failed",
-      };
-    }
-
-    const durationMs = Math.round(performance.now() - started);
-    const record = await prisma.analysisRun.create({
-      data: {
-        userId,
-        runId,
-        caseId: input.case_id,
-        caseRecordId: caseRecord.id,
-        status,
-        caseSnapshot: json({
-          student_name: caseRecord.studentName,
-          company_name: caseRecord.companyName,
-          drive_name: caseRecord.driveName,
-          question: caseRecord.question,
-          document_count: input.documents.length,
-        }),
-        request: json(input),
-        response: response ? json(response) : Prisma.JsonNull,
-        rawResponse: rawResponse !== null ? json(rawResponse) : Prisma.JsonNull,
-        rawText,
-        validation: validation ? json(validation) : Prisma.JsonNull,
-        error: error ? json(error) : Prisma.JsonNull,
-        startedAt,
-        finishedAt: new Date(),
-        durationMs,
-        retryCount: retryOf ? 1 : 0,
-      },
-    });
-
-    await activityService.record(userId, {
-      type: status === "completed" ? "analysis_completed" : status === "invalid" ? "analysis_invalid" : "analysis_failed",
-      title: status === "completed" ? "Analysis Completed" : status === "invalid" ? "Analysis Response Invalid" : "Analysis Failed",
-      description: `${input.case_id} → ${status}`,
-      href: `/results/${encodeURIComponent(input.case_id)}`,
-    }, caseRecord.id);
-
-    if (status !== "completed") {
+  if (options.signal) {
+    if (options.signal.aborted) {
+      window.clearTimeout(timer);
       return {
-        ok: false as const,
-        status: (error as { status?: number } | null)?.status ?? 502,
-        error: (error as { message?: string } | null)?.message ?? "Analysis failed",
-        run: runToDto(record),
+        ok: false,
+        error: {
+          type: "aborted",
+          message: "Analysis request was cancelled.",
+        },
+        duration_ms: Math.round(performance.now() - startedAt),
       };
     }
-    return {
-      ok: true as const,
-      status: 200,
-      data: response as { decision: string; evidence: string[] },
-      rawData: rawResponse,
-      rawText: rawText ?? "",
-      validation: validation as { valid: boolean; errors: string[] },
-      duration_ms: durationMs,
-      run: runToDto(record),
-    };
-  },
+    options.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
 
-  async list(userId: string, caseId?: string) {
-    const runs = await prisma.analysisRun.findMany({
-      where: { userId, ...(caseId ? { caseId: { equals: caseId, mode: "insensitive" } } : {}) },
-      orderBy: { startedAt: "desc" },
-      take: 500,
+  try {
+    const response = await fetch(getEndpointUrl(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(request),
+      signal: controller.signal,
     });
-    return runs.map(runToDto);
-  },
 
-  async get(userId: string, runId: string) {
-    const run = await prisma.analysisRun.findFirst({ where: { userId, runId: { equals: runId, mode: "insensitive" } } });
-    if (!run) throw new NotFoundError(`Analysis run "${runId}" was not found`);
-    return runToDto(run);
-  },
+    const duration_ms = Math.round(performance.now() - startedAt);
+    const rawText = await response.text();
 
-  async compare(userId: string, firstRunId: string, secondRunId: string) {
-    const [first, second] = await Promise.all([this.get(userId, firstRunId), this.get(userId, secondRunId)]);
-    return { first, second };
-  },
+    if (!response.ok) {
+      let message = `Server returned HTTP ${response.status} (${response.statusText || "Error"}).`;
+      try {
+        const parsedError = JSON.parse(rawText) as { error?: unknown; message?: unknown };
+        if (typeof parsedError.error === "string" && parsedError.error.trim()) {
+          message = parsedError.error;
+        } else if (typeof parsedError.message === "string" && parsedError.message.trim()) {
+          message = parsedError.message;
+        }
+      } catch {
+        // Keep generic message
+      }
 
-  async retry(userId: string, runId: string) {
-    const previous = await this.get(userId, runId);
-    const request = previous.request as unknown as N8nPayload;
-    if (!request?.case_id || !Array.isArray(request.documents)) {
-      throw new ValidationError("The stored analysis request cannot be replayed");
+      return {
+        ok: false,
+        status: response.status,
+        rawText,
+        duration_ms,
+        error: {
+          type: "http",
+          status: response.status,
+          message,
+          rawText,
+        },
+      };
     }
-    return this.run(userId, request, runId);
-  },
-};
+
+    let rawData: unknown;
+    try {
+      rawData = JSON.parse(rawText) as unknown;
+    } catch {
+      return {
+        ok: false,
+        status: response.status,
+        rawText,
+        duration_ms,
+        error: {
+          type: "invalid_json",
+          status: response.status,
+          message: "The backend returned a non-JSON response body.",
+          rawText,
+        },
+      };
+    }
+
+    const validation = validateAnalysisResponse(rawData, request.documents);
+
+    if (!validation.valid) {
+      return {
+        ok: false,
+        status: response.status,
+        rawData,
+        rawText,
+        validation,
+        duration_ms,
+        error: {
+          type: "invalid_response",
+          status: response.status,
+          message: `Response failed schema validation: ${validation.errors[0] ?? "Invalid format."}`,
+          rawText,
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      status: response.status,
+      data: rawData as AnalysisResponse,
+      rawData,
+      rawText,
+      validation,
+      duration_ms,
+    };
+  } catch (err) {
+    const duration_ms = Math.round(performance.now() - startedAt);
+
+    if (userAborted) {
+      return {
+        ok: false,
+        duration_ms,
+        error: {
+          type: "aborted",
+          message: "Analysis request was cancelled by the user.",
+        },
+      };
+    }
+
+    if (timedOut) {
+      return {
+        ok: false,
+        duration_ms,
+        error: {
+          type: "timeout",
+          message: `Request timed out after ${Math.round(timeoutMs / 1000)} seconds while waiting for the backend.`,
+        },
+      };
+    }
+
+    const message =
+      err instanceof Error ? err.message : "Network error while contacting /api/context-war.";
+
+    return {
+      ok: false,
+      duration_ms,
+      error: {
+        type: "network",
+        message,
+      },
+    };
+  } finally {
+    window.clearTimeout(timer);
+    if (options.signal) {
+      options.signal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+export async function testBackendConnection(): Promise<AnalysisServiceResult> {
+  const probeRequest: AnalysisRequest = {
+    case_id: "HEALTHCHECK-PING",
+    question: "Connection verification ping. Is this test student eligible?",
+    documents: [
+      {
+        id: "D1",
+        text: "[TYPE: FINAL POLICY] [AUTHORITY: high] [STATUS: active] Title: Ping Policy Content: Connection check policy requiring CGPA >= 7.0 and 0 backlogs.",
+      },
+      {
+        id: "D2",
+        text: "[TYPE: OFFICIAL RECORD] [AUTHORITY: high] [STATUS: active] Title: Ping Record Content: Test record shows CGPA 8.0 and 0 active backlogs.",
+      },
+    ],
+  };
+
+  return analyzeEligibility(probeRequest, { timeoutMs: 22_000 });
+}

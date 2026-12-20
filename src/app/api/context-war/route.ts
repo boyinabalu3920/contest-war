@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { MAX_DOCUMENTS_PER_CASE } from "@/types";
+import { MAX_DOCUMENTS_PER_CASE } from "../../../types";
 
 export const maxDuration = 30;
 
